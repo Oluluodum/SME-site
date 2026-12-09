@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sme-connect-v3'
+const CACHE_NAME = 'javenza-v1'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest']
 
 self.addEventListener('install', (event) => {

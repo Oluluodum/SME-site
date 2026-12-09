@@ -1,24 +1,43 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
   Bell,
   BriefcaseBusiness,
+  Check,
+  CheckCircle2,
   ChevronRight,
-  DollarSign,
+  Clock,
   LayoutDashboard,
   LogOut,
+  Mail,
+  MapPin,
   MessageCircle,
+  Moon,
   Package,
+  Pencil,
+  Phone,
   Plus,
   Search,
   Settings,
   ShoppingBag,
   Store,
+  Sun,
+  Tag,
+  Trash2,
+  Truck,
+  UploadCloud,
   UserRound,
   X,
+  XCircle,
 } from 'lucide-react'
+import BrandLogo from './components/BrandLogo.jsx'
+import ChatWorkspace from './components/ChatWorkspace.jsx'
+import ProductImage from './components/ProductImage.jsx'
+import { PRODUCT_CATEGORIES, formatPrice, initials, parsePrice } from './constants/marketplace'
+import { fetchParticipantNames, fetchUserMessages } from './lib/messaging'
 import { supabase } from './lib/supabase'
 import './buyer-dashboard.css'
 
@@ -32,49 +51,194 @@ const navItems = [
   { id: 'profile', label: 'Business Profile', icon: Settings },
 ]
 
-function SellerDashboard({ products, profileData, userId, onNavigate, onCreateProduct, onUpdateProductStatus, onDeleteProduct, onUpdateProfile }) {
+function SellerDashboard({
+  products,
+  profileData,
+  userId,
+  darkMode,
+  onToggleTheme,
+  onNavigate,
+  onCreateProduct,
+  onUpdateProduct,
+  onUpdateProductStatus,
+  onDeleteProduct,
+  onUpdateProfile,
+}) {
   const [activeSection, setActiveSection] = useState('overview')
   const [query, setQuery] = useState('')
+  const [sellerOrders, setSellerOrders] = useState([])
+  const [ordersLoading, setOrdersLoading] = useState(Boolean(supabase && userId))
+  const [messages, setMessages] = useState([])
+  const [messagesLoading, setMessagesLoading] = useState(Boolean(supabase && userId))
+  const [messagesError, setMessagesError] = useState('')
+  const [messageTarget, setMessageTarget] = useState(null)
+  const namesMapRef = useRef(new Map())
 
   const businessProducts = useMemo(
-    () => products.filter((product) => product.business?.id === userId || product.seller_id === userId || product.business?.businessName === profileData?.businessName),
+    () => products.filter((product) => product.business?.id === userId || product.seller_id === userId || (profileData?.businessName && product.business?.businessName === profileData.businessName)),
     [products, userId, profileData],
   )
+
+  useEffect(() => {
+    if (!supabase || !userId) return undefined
+    let mounted = true
+
+    const loadOrders = async () => {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('id, buyer_id, seller_id, product_id, product_name, price, status, created_at')
+        .eq('seller_id', userId)
+        .order('created_at', { ascending: false })
+
+      if (!mounted) return
+      if (error || !data) {
+        setSellerOrders([])
+        setOrdersLoading(false)
+        return
+      }
+
+      const buyerIds = [...new Set(data.map((order) => order.buyer_id).filter(Boolean))]
+      const buyerProfiles = buyerIds.length
+        ? await supabase.from('profiles').select('id, full_name, email, location').in('id', buyerIds)
+        : { data: [] }
+
+      if (!mounted) return
+      const buyerMap = new Map((buyerProfiles.data || []).map((buyer) => [buyer.id, buyer]))
+      setSellerOrders(
+        data.map((order) => ({
+          ...order,
+          buyerName: buyerMap.get(order.buyer_id)?.full_name || buyerMap.get(order.buyer_id)?.email || 'Marketplace Buyer',
+          buyerEmail: buyerMap.get(order.buyer_id)?.email || '',
+          buyerLocation: buyerMap.get(order.buyer_id)?.location || 'Zambia',
+        })),
+      )
+      setOrdersLoading(false)
+    }
+
+    const loadMessages = async () => {
+      const result = await fetchUserMessages(userId)
+      if (!mounted) return
+      namesMapRef.current = result.names
+      setMessages(result.messages)
+      setMessagesError(result.error ? `Could not load messages: ${result.error.message}` : '')
+      setMessagesLoading(false)
+    }
+
+    loadOrders()
+    loadMessages()
+    return () => { mounted = false }
+  }, [userId])
+
+  useEffect(() => {
+    if (!supabase || !userId) return undefined
+    const channel = supabase
+      .channel(`seller-messages-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, async (payload) => {
+        const record = payload.new || payload.old
+        if (!record || (record.sender_id !== userId && record.receiver_id !== userId)) return
+
+        if (payload.eventType === 'DELETE') {
+          setMessages((current) => current.filter((message) => message.id !== record.id))
+          return
+        }
+
+        const otherId = record.sender_id === userId ? record.receiver_id : record.sender_id
+        let resolvedName = namesMapRef.current.get(otherId)
+        if (!resolvedName && otherId) {
+          const fetched = await fetchParticipantNames([otherId])
+          resolvedName = fetched.get(otherId) || 'Customer'
+          namesMapRef.current.set(otherId, resolvedName)
+        }
+
+        setMessages((current) => {
+          const nextMessage = {
+            ...record,
+            participantId: otherId,
+            participantName: resolvedName || 'Customer',
+          }
+          const exists = current.some((message) => message.id === record.id)
+          if (exists) {
+            return current.map((message) => (message.id === record.id ? nextMessage : message))
+          }
+          return [...current, nextMessage]
+        })
+      })
+      .subscribe()
+
+    return () => { supabase.removeChannel(channel) }
+  }, [userId])
+
+  const openCustomerChat = ({ participantId, participantName, productId = null, productName = 'Order enquiry' }) => {
+    if (!participantId || participantId === userId) return
+    namesMapRef.current.set(participantId, participantName || 'Customer')
+    setMessageTarget({
+      participantId,
+      participantName: participantName || 'Customer',
+      productId,
+      productName,
+    })
+    setActiveSection('messages')
+  }
+
+  const handleUpdateOrderStatus = async (orderId, nextStatus) => {
+    if (!supabase || !userId) return { success: false, message: 'Sign in to update orders.' }
+    const { error } = await supabase
+      .from('orders')
+      .update({ status: nextStatus })
+      .eq('id', orderId)
+      .eq('seller_id', userId)
+
+    if (error) return { success: false, message: error.message }
+    setSellerOrders((current) => current.map((order) => (order.id === orderId ? { ...order, status: nextStatus } : order)))
+    return { success: true, message: `Order updated to ${nextStatus}.` }
+  }
 
   const signOut = async () => {
     if (supabase) await supabase.auth.signOut()
     onNavigate('login')
   }
 
+  const openOrdersCount = sellerOrders.filter((order) => !['delivered', 'cancelled'].includes(String(order.status).toLowerCase())).length
+  const unreadMessagesCount = messages.filter((message) => message.receiver_id === userId && !message.is_read).length
+
   return (
     <main className="buyer-dashboard">
       <aside className="buyer-sidebar">
-        <a className="buyer-brand" href="#dashboard"><span className="buyer-brand-mark"><BriefcaseBusiness size={18} /></span><span>SME <b>Connect</b></span></a>
+        <a className="buyer-brand" href="#dashboard" onClick={(event) => { event.preventDefault(); setActiveSection('overview') }}>
+          <BrandLogo variant="sidebar" />
+        </a>
         <div className="buyer-profile-mini">
           <span className="avatar">{initials(profileData?.businessName || profileData?.name || 'Business')}</span>
           <div>
             <strong>{profileData?.businessName || profileData?.name || 'Business account'}</strong>
             <small>Seller workspace</small>
           </div>
-          <button aria-label="Business settings" onClick={() => setActiveSection('profile')}><Settings size={16} /></button>
+          <button type="button" aria-label="Business settings" onClick={() => setActiveSection('profile')}><Settings size={16} /></button>
         </div>
 
         <nav className="buyer-nav" aria-label="Business dashboard navigation">
           {navItems.map(({ id, label, icon: Icon }) => (
             <button
+              type="button"
               className={activeSection === id ? 'buyer-nav-item active' : 'buyer-nav-item'}
               key={id}
               onClick={() => setActiveSection(id)}
             >
               <Icon size={18} />
               <span>{label}</span>
+              {id === 'orders' && openOrdersCount > 0 && <b>{openOrdersCount}</b>}
+              {id === 'messages' && unreadMessagesCount > 0 && <b>{unreadMessagesCount}</b>}
             </button>
           ))}
         </nav>
 
         <div className="buyer-sidebar-bottom">
-          <button className="buyer-nav-item" onClick={() => onNavigate('home')}><ArrowLeft size={18} /><span>Back to marketplace</span></button>
-          <button className="buyer-nav-item muted" onClick={signOut}><LogOut size={18} /><span>Sign out</span></button>
+          <button type="button" className="buyer-nav-item" onClick={() => onNavigate('home')}>
+            <ArrowLeft size={18} /><span>Back to marketplace</span>
+          </button>
+          <button type="button" className="buyer-nav-item muted" onClick={signOut}>
+            <LogOut size={18} /><span>Sign out</span>
+          </button>
         </div>
       </aside>
 
@@ -85,27 +249,101 @@ function SellerDashboard({ products, profileData, userId, onNavigate, onCreatePr
             <h1>{activeSection === 'overview' ? `Welcome, ${profileData?.businessName || profileData?.name}.` : navItems.find((item) => item.id === activeSection)?.label}</h1>
           </div>
           <div className="buyer-top-actions">
-            <button className="buyer-icon-button" aria-label="Notifications"><Bell size={19} /></button>
-            <button className="buyer-cart-link" onClick={() => setActiveSection('orders')}><ShoppingBag size={18} /><span>{businessProducts.length} items</span></button>
-            <button className="dashboard-signout" type="button" onClick={signOut}><LogOut size={16} /><span>Sign out</span></button>
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="buyer-icon-button"
+                onClick={onToggleTheme}
+                aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              >
+                {darkMode ? <Sun size={18} /> : <Moon size={18} />}
+              </button>
+            )}
+            <button type="button" className="buyer-icon-button" aria-label="Messages" onClick={() => setActiveSection('messages')}>
+              <Bell size={19} />
+              {unreadMessagesCount > 0 && <span>{unreadMessagesCount}</span>}
+            </button>
+            <button type="button" className="buyer-cart-link" onClick={() => setActiveSection('products')}>
+              <Package size={18} /><span>{businessProducts.length} listings</span>
+            </button>
+            <button className="dashboard-signout" type="button" onClick={signOut}>
+              <LogOut size={16} /><span>Sign out</span>
+            </button>
             <span className="buyer-avatar avatar">{initials(profileData?.businessName || profileData?.name || 'Business')}</span>
           </div>
         </header>
 
-        {activeSection === 'overview' && <SellerOverview products={businessProducts} businessName={profileData?.businessName || profileData?.name} onSection={setActiveSection} />}
-        {activeSection === 'products' && <SellerProducts products={businessProducts} query={query} setQuery={setQuery} onUpdateProductStatus={onUpdateProductStatus} onDeleteProduct={onDeleteProduct} />}
+        {activeSection === 'overview' && (
+          <SellerOverview
+            products={businessProducts}
+            orders={sellerOrders}
+            ordersLoading={ordersLoading}
+            businessName={profileData?.businessName || profileData?.name}
+            onSection={setActiveSection}
+          />
+        )}
+        {activeSection === 'products' && (
+          <SellerProducts
+            products={businessProducts}
+            query={query}
+            setQuery={setQuery}
+            onUpdateProduct={onUpdateProduct}
+            onUpdateProductStatus={onUpdateProductStatus}
+            onDeleteProduct={onDeleteProduct}
+          />
+        )}
         {activeSection === 'add-product' && <AddProduct onCreateProduct={onCreateProduct} onDone={() => setActiveSection('products')} />}
-        {activeSection === 'orders' && <SellerOrders products={businessProducts} />}
-        {activeSection === 'customers' && <SellerCustomers />}
-        {activeSection === 'messages' && <SellerMessages userId={userId} />}
-        {activeSection === 'profile' && <SellerProfile profile={profileData} onUpdateProfile={onUpdateProfile} />}
+        {activeSection === 'orders' && (
+          <SellerOrders
+            orders={sellerOrders}
+            loading={ordersLoading}
+            onUpdateOrderStatus={handleUpdateOrderStatus}
+            onMessageBuyer={(order) => openCustomerChat({
+              participantId: order.buyer_id,
+              participantName: order.buyerName,
+              productId: order.product_id,
+              productName: order.product_name,
+            })}
+          />
+        )}
+        {activeSection === 'customers' && (
+          <SellerCustomers
+            orders={sellerOrders}
+            loading={ordersLoading}
+            onMessageCustomer={(customer) => openCustomerChat({
+              participantId: customer.id,
+              participantName: customer.name,
+              productName: 'Customer enquiry',
+            })}
+          />
+        )}
+        {activeSection === 'messages' && (
+          <ChatWorkspace
+            userId={userId}
+            messages={messages}
+            setMessages={setMessages}
+            namesMapRef={namesMapRef}
+            loading={messagesLoading}
+            errorMessage={messagesError}
+            pendingTarget={messageTarget}
+            onClearPendingTarget={() => setMessageTarget(null)}
+            kicker="Inbox"
+            emptyTitle="No business messages yet."
+            emptyDescription="Customer conversations will appear here."
+            roleSubtitle="Customer enquiry"
+          />
+        )}
+        {activeSection === 'profile' && <SellerProfile key={profileData?.email || 'seller'} profile={profileData} onUpdateProfile={onUpdateProfile} />}
       </section>
     </main>
   )
 }
 
-function SellerOverview({ products, businessName, onSection }) {
-  const revenue = products.reduce((sum, product) => sum + (Number(product.price) || 0), 0)
+function SellerOverview({ products, orders, ordersLoading, businessName, onSection }) {
+  const orderRevenue = orders
+    .filter((order) => String(order.status).toLowerCase() !== 'cancelled')
+    .reduce((sum, order) => sum + parsePrice(order.price), 0)
+  const catalogValue = products.reduce((sum, product) => sum + parsePrice(product.price), 0)
 
   return (
     <div className="buyer-content">
@@ -114,9 +352,11 @@ function SellerOverview({ products, businessName, onSection }) {
           <span className="buyer-kicker">Your seller workspace</span>
           <h2>Manage your business from one place.</h2>
           <p>Track products, respond to orders, and keep your storefront growing.</p>
-          <button className="buyer-primary" onClick={() => onSection('add-product')}>Add product <ArrowRight size={16} /></button>
+          <button type="button" className="buyer-primary" onClick={() => onSection('add-product')}>
+            Add product <ArrowRight size={16} />
+          </button>
         </div>
-        <div className="welcome-art"><BriefcaseBusiness size={78} /></div>
+        <div className="welcome-art"><BriefcaseBusiness size={72} /></div>
       </div>
 
       <div className="buyer-stats">
@@ -126,14 +366,14 @@ function SellerOverview({ products, businessName, onSection }) {
           <small>{businessName || 'Your store'}</small>
         </div>
         <div>
-          <span>Monthly sales</span>
-          <strong>ZMW {revenue.toLocaleString()}</strong>
-          <small>Estimated value</small>
+          <span>Order revenue</span>
+          <strong>{ordersLoading ? '...' : formatPrice(orderRevenue)}</strong>
+          <small>{orders.length ? `${orders.length} total orders` : `Catalog value: ${formatPrice(catalogValue)}`}</small>
         </div>
         <div>
-          <span>Orders</span>
-          <strong>{products.length > 0 ? '12' : '0'}</strong>
-          <small>Pending + fulfilled</small>
+          <span>Incoming orders</span>
+          <strong>{ordersLoading ? '...' : orders.length}</strong>
+          <small>{orders.filter((o) => !['delivered', 'cancelled'].includes(String(o.status).toLowerCase())).length} open</small>
         </div>
       </div>
 
@@ -142,24 +382,26 @@ function SellerOverview({ products, businessName, onSection }) {
           <p className="buyer-kicker">Your storefront</p>
           <h2>Products on sale</h2>
         </div>
-        <button className="buyer-text-button" onClick={() => onSection('products')}>View all <ChevronRight size={16} /></button>
+        <button type="button" className="buyer-text-button" onClick={() => onSection('products')}>
+          View all <ChevronRight size={16} />
+        </button>
       </div>
 
       <div className="buyer-product-row">
         {products.length ? (
           products.slice(0, 3).map((product) => (
-            <button className="mini-product" key={product.id} onClick={() => onSection('products')}>
-              <span className="product-image-placeholder" aria-hidden="true">{product.name?.slice(0, 1)}</span>
+            <button type="button" className="mini-product" key={product.id} onClick={() => onSection('products')}>
+              <ProductImage src={product.imageUrl} alt={product.name} category={product.category} iconSize={20} />
               <span>
                 <small>{product.category}</small>
                 <strong>{product.name}</strong>
-                <b>ZMW {Number(product.price || 0).toLocaleString()}</b>
+                <b>{formatPrice(product.price)}</b>
               </span>
               <ArrowRight size={16} />
             </button>
           ))
         ) : (
-          <div className="dashboard-empty">
+          <div className="dashboard-empty" style={{ gridColumn: '1 / -1' }}>
             <Store size={32} />
             <h3>No products yet.</h3>
             <p>Add your first item to start selling.</p>
@@ -170,30 +412,59 @@ function SellerOverview({ products, businessName, onSection }) {
   )
 }
 
-function SellerProducts({ products, query, setQuery, onUpdateProductStatus, onDeleteProduct }) {
+function SellerProducts({ products, query, setQuery, onUpdateProduct, onUpdateProductStatus, onDeleteProduct }) {
+  const [feedback, setFeedback] = useState({ type: '', message: '' })
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const [editingProduct, setEditingProduct] = useState(null)
+  const [editForm, setEditForm] = useState({ name: '', category: 'Electronics', price: '', description: '' })
+  const [savingEdit, setSavingEdit] = useState(false)
+
   const filteredProducts = useMemo(
     () => products.filter((product) => `${product.name} ${product.category}`.toLowerCase().includes(query.toLowerCase())),
     [products, query],
   )
 
   const handleStatusToggle = async (productId, currentStatus) => {
+    setFeedback({ type: '', message: '' })
     const nextStatus = currentStatus === 'sold_out' ? 'available' : 'sold_out'
     const result = await onUpdateProductStatus(productId, nextStatus)
-    if (result?.success) {
-      window.alert(result.message)
-    } else {
-      window.alert(result?.message || 'Unable to update product status.')
-    }
+    setFeedback({
+      type: result?.success ? 'success' : 'error',
+      message: result?.message || 'Unable to update product status.',
+    })
   }
 
   const handleDelete = async (productId) => {
-    const confirmed = window.confirm('Remove this listing from your store?')
-    if (!confirmed) return
+    setFeedback({ type: '', message: '' })
     const result = await onDeleteProduct(productId)
+    setConfirmDeleteId(null)
+    setFeedback({
+      type: result?.success ? 'success' : 'error',
+      message: result?.message || 'Unable to remove this product.',
+    })
+  }
+
+  const openEditor = (product) => {
+    setEditingProduct(product)
+    setEditForm({
+      name: product.name || '',
+      category: product.category || 'Electronics',
+      price: String(parsePrice(product.price) || ''),
+      description: product.description || '',
+    })
+  }
+
+  const saveEdit = async (event) => {
+    event.preventDefault()
+    if (!editingProduct || !onUpdateProduct) return
+    setSavingEdit(true)
+    const result = await onUpdateProduct(editingProduct.id, editForm)
+    setSavingEdit(false)
     if (result?.success) {
-      window.alert(result.message)
+      setEditingProduct(null)
+      setFeedback({ type: 'success', message: result.message || 'Product updated.' })
     } else {
-      window.alert(result?.message || 'Unable to remove this product.')
+      setFeedback({ type: 'error', message: result?.message || 'Unable to update product.' })
     }
   }
 
@@ -210,40 +481,117 @@ function SellerProducts({ products, query, setQuery, onUpdateProductStatus, onDe
         </label>
       </div>
 
+      {feedback.message && (
+        <div className={feedback.type === 'error' ? 'auth-status error' : 'auth-status success'} style={{ marginBottom: 18 }}>
+          {feedback.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+          <span>{feedback.message}</span>
+        </div>
+      )}
+
       <div className="buyer-product-grid">
         {filteredProducts.length ? (
           filteredProducts.map((product) => (
             <article className="buyer-product-card" key={product.id}>
               <div className="buyer-product-image">
-                <span className="product-image-placeholder" aria-hidden="true">{product.name?.slice(0, 1)}</span>
+                <ProductImage src={product.imageUrl} alt={product.name} category={product.category} iconSize={30} />
                 {product.business?.verified && <span><BadgeCheck size={13} /> Verified</span>}
               </div>
               <div className="buyer-product-copy">
                 <div className="product-line"><small>{product.category}</small></div>
-                <button className="product-name">{product.name}</button>
+                <div className="product-name">{product.name}</div>
                 <p>{product.description}</p>
                 <div className="buyer-product-footer">
                   <div>
-                    <strong>ZMW {Number(product.price || 0).toLocaleString()}</strong>
+                    <strong>{formatPrice(product.price)}</strong>
                     <small>{product.status === 'sold_out' ? 'Sold out' : 'Available'}</small>
                   </div>
-                  <button className="add-to-cart" aria-label={`Edit ${product.name}`}><Settings size={16} /></button>
+                  <button
+                    type="button"
+                    className="add-to-cart"
+                    aria-label={`Edit ${product.name}`}
+                    onClick={() => openEditor(product)}
+                    title="Edit product"
+                  >
+                    <Pencil size={15} />
+                  </button>
                 </div>
-                <div className="detail-actions" style={{ marginTop: 12 }}>
-                  <button className="buyer-primary compact" type="button" onClick={() => handleStatusToggle(product.id, product.status)}>{product.status === 'sold_out' ? 'Mark available' : 'Mark sold out'}</button>
-                  <button className="detail-save" type="button" onClick={() => handleDelete(product.id)}>Remove</button>
-                </div>
+
+                {confirmDeleteId === product.id ? (
+                  <div className="detail-actions" style={{ marginTop: 12 }}>
+                    <button className="buyer-primary compact" type="button" onClick={() => handleDelete(product.id)}>
+                      <Trash2 size={14} /> Confirm delete
+                    </button>
+                    <button className="detail-save" type="button" onClick={() => setConfirmDeleteId(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="detail-actions" style={{ marginTop: 12 }}>
+                    <button className="buyer-primary compact" type="button" onClick={() => handleStatusToggle(product.id, product.status)}>
+                      {product.status === 'sold_out' ? 'Mark available' : 'Mark sold out'}
+                    </button>
+                    <button className="detail-save" type="button" onClick={() => setConfirmDeleteId(product.id)}>
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  </div>
+                )}
               </div>
             </article>
           ))
         ) : (
-          <div className="dashboard-empty full-width">
+          <div className="dashboard-empty" style={{ gridColumn: '1 / -1' }}>
             <Package size={32} />
             <h3>No products match your search.</h3>
             <p>Use the add product view to list your first item.</p>
           </div>
         )}
       </div>
+
+      {editingProduct && (
+        <div className="product-detail-backdrop" onClick={() => setEditingProduct(null)}>
+          <div className="edit-modal" onClick={(event) => event.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div>
+                <p className="buyer-kicker">Edit listing</p>
+                <h2 style={{ margin: 0, fontSize: '1.35rem' }}>{editingProduct.name}</h2>
+              </div>
+              <button type="button" className="detail-close" style={{ position: 'static' }} onClick={() => setEditingProduct(null)} aria-label="Close editor">
+                <X size={18} />
+              </button>
+            </div>
+            <form className="profile-form" style={{ padding: 0 }} onSubmit={saveEdit}>
+              <label>
+                <span>Product name</span>
+                <input value={editForm.name} onChange={(event) => setEditForm({ ...editForm, name: event.target.value })} required />
+              </label>
+              <div className="form-row">
+                <label>
+                  <span>Category</span>
+                  <select value={editForm.category} onChange={(event) => setEditForm({ ...editForm, category: event.target.value })} style={{ minHeight: 42, border: '1px solid var(--line)', padding: '0 10px', background: 'var(--white)', color: 'var(--ink)' }}>
+                    {PRODUCT_CATEGORIES.map((cat) => <option key={cat}>{cat}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span>Price (ZMW)</span>
+                  <input type="number" min="0" value={editForm.price} onChange={(event) => setEditForm({ ...editForm, price: event.target.value })} required />
+                </label>
+              </div>
+              <label>
+                <span>Description</span>
+                <textarea
+                  value={editForm.description}
+                  onChange={(event) => setEditForm({ ...editForm, description: event.target.value })}
+                  style={{ minHeight: 90, border: '1px solid var(--line)', padding: 11, background: 'var(--white)', color: 'var(--ink)', font: 'inherit', fontSize: '.78rem' }}
+                  required
+                />
+              </label>
+              <button className="buyer-primary" type="submit" disabled={savingEdit}>
+                {savingEdit ? 'Saving...' : 'Save product'} <Check size={16} />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -288,24 +636,87 @@ function AddProduct({ onCreateProduct, onDone }) {
         </div>
       </div>
 
-      <div className="profile-layout">
+      <div className="profile-layout" style={{ gridTemplateColumns: '1fr', maxWidth: 680 }}>
         <form className="profile-form" onSubmit={submit}>
-          <label><span>Product name</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="e.g. Solar lantern" required /></label>
+          <label>
+            <span>Product name</span>
+            <div className="profile-input">
+              <Package size={16} />
+              <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="e.g. Solar lantern" required />
+            </div>
+          </label>
           <div className="form-row">
-            <label><span>Category</span><select value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}><option>Electronics</option><option>Fashion</option><option>Services</option><option>Home & Living</option><option>Health & Beauty</option><option>Agriculture</option></select></label>
-            <label><span>Price (ZMW)</span><input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} placeholder="500" required /></label>
+            <label>
+              <span>Category</span>
+              <div className="profile-input">
+                <Tag size={16} />
+                <select value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} style={{ width: '100%', minHeight: 40, border: 0, background: 'transparent', color: 'var(--ink)', outline: 0 }}>
+                  {PRODUCT_CATEGORIES.map((categoryName) => (
+                    <option key={categoryName}>{categoryName}</option>
+                  ))}
+                </select>
+              </div>
+            </label>
+            <label>
+              <span>Price (ZMW)</span>
+              <input type="number" min="0" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} placeholder="500" required />
+            </label>
           </div>
-          <label><span>Description</span><textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="Describe the product, materials, and benefits" required /></label>
-          <label><span>Product image</span><input type="file" accept="image/*" onChange={(event) => setImageFile(event.target.files?.[0] || null)} /></label>
-          {status.message && <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>{status.message}</p>}
-          <button className="buyer-primary" type="submit" disabled={submitting}>{submitting ? 'Publishing...' : 'Publish product'} <ArrowRight size={16} /></button>
+          <label>
+            <span>Description</span>
+            <textarea
+              value={form.description}
+              onChange={(event) => setForm({ ...form, description: event.target.value })}
+              placeholder="Describe the product, materials, and benefits"
+              style={{ minHeight: 92, border: '1px solid var(--line)', borderRadius: 10, padding: 12, background: 'var(--white)', color: 'var(--ink)', font: 'inherit', fontSize: '.78rem', outline: 0 }}
+              required
+            />
+          </label>
+          <label className="document-upload">
+            <span>Product image</span>
+            <div className="upload-box" style={{ borderColor: 'var(--line)', color: 'var(--ink)' }}>
+              <UploadCloud size={20} style={{ color: 'var(--coral)' }} />
+              <input type="file" accept="image/*" onChange={(event) => setImageFile(event.target.files?.[0] || null)} />
+              <small>{imageFile ? `${imageFile.name} (${Math.max(1, Math.round(imageFile.size / 1024))} KB)` : 'Upload a clear photo of your product (JPG, PNG, WebP)'}</small>
+            </div>
+          </label>
+          {status.message && (
+            <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>
+              {status.type === 'error' ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+              <span>{status.message}</span>
+            </p>
+          )}
+          <button className="buyer-primary" type="submit" disabled={submitting}>
+            {submitting ? 'Publishing...' : 'Publish product'} <ArrowRight size={16} />
+          </button>
         </form>
       </div>
     </div>
   )
 }
 
-function SellerOrders({ products }) {
+function SellerOrders({ orders, loading, onUpdateOrderStatus, onMessageBuyer }) {
+  const [tab, setTab] = useState('open')
+  const [updatingId, setUpdatingId] = useState('')
+  const [feedback, setFeedback] = useState({ type: '', message: '' })
+
+  const openOrders = orders.filter((order) => !['delivered', 'cancelled'].includes(String(order.status).toLowerCase()))
+  const fulfilledOrders = orders.filter((order) => String(order.status).toLowerCase() === 'delivered')
+  const cancelledOrders = orders.filter((order) => String(order.status).toLowerCase() === 'cancelled')
+
+  const displayedOrders = tab === 'fulfilled' ? fulfilledOrders : tab === 'cancelled' ? cancelledOrders : openOrders
+
+  const changeStatus = async (orderId, nextStatus) => {
+    setUpdatingId(orderId)
+    setFeedback({ type: '', message: '' })
+    const result = await onUpdateOrderStatus(orderId, nextStatus)
+    setUpdatingId('')
+    setFeedback({
+      type: result?.success ? 'success' : 'error',
+      message: result?.message || 'Unable to update order.',
+    })
+  }
+
   return (
     <div className="buyer-content">
       <div className="buyer-section-heading">
@@ -315,30 +726,90 @@ function SellerOrders({ products }) {
         </div>
       </div>
 
-      <div className="order-tabs">
-        <button className="active">Open <b>{products.length}</b></button>
-        <button>Fulfilled <b>0</b></button>
-        <button>Cancelled <b>0</b></button>
+      {feedback.message && (
+        <div className={feedback.type === 'error' ? 'auth-status error' : 'auth-status success'} style={{ marginBottom: 18, maxWidth: 780 }}>
+          {feedback.type === 'error' ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+          <span>{feedback.message}</span>
+        </div>
+      )}
+
+      <div className="order-tabs" role="tablist">
+        <button type="button" className={tab === 'open' ? 'active' : ''} onClick={() => setTab('open')}>Open <b>{openOrders.length}</b></button>
+        <button type="button" className={tab === 'fulfilled' ? 'active' : ''} onClick={() => setTab('fulfilled')}>Fulfilled <b>{fulfilledOrders.length}</b></button>
+        <button type="button" className={tab === 'cancelled' ? 'active' : ''} onClick={() => setTab('cancelled')}>Cancelled <b>{cancelledOrders.length}</b></button>
       </div>
 
-      <div className="cart-panel">
-        {products.length ? (
-          products.map((product) => (
-            <div className="dashboard-cart-item" key={product.id}>
-              <span className="product-image-placeholder" aria-hidden="true">{product.name?.slice(0, 1)}</span>
-              <div>
-                <small>{product.category}</small>
-                <strong>{product.name}</strong>
-                <b>ZMW {Number(product.price || 0).toLocaleString()}</b>
+      <div className="cart-panel" style={{ maxWidth: 780 }}>
+        {loading ? (
+          <div className="dashboard-empty">
+            <Clock size={30} />
+            <h3>Loading incoming orders...</h3>
+          </div>
+        ) : displayedOrders.length ? (
+          displayedOrders.map((order) => {
+            const currentStatus = String(order.status || 'pending').toLowerCase()
+            return (
+              <div className="dashboard-cart-item" key={order.id} style={{ gridTemplateColumns: '44px 1fr auto' }}>
+                <span className="order-icon"><Package size={18} /></span>
+                <div>
+                  <small>#{order.id.slice(0, 8).toUpperCase()} · {order.buyerName}</small>
+                  <strong>{order.product_name || 'Product order'}</strong>
+                  <b>{formatPrice(order.price)} · {currentStatus}</b>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  {order.buyer_id && (
+                    <button
+                      type="button"
+                      className="detail-save"
+                      style={{ minHeight: 34 }}
+                      onClick={() => onMessageBuyer(order)}
+                      title="Message buyer"
+                    >
+                      <MessageCircle size={14} /> Message
+                    </button>
+                  )}
+                  {currentStatus === 'pending' && (
+                    <button
+                      type="button"
+                      className="buyer-primary compact"
+                      disabled={updatingId === order.id}
+                      onClick={() => changeStatus(order.id, 'shipped')}
+                    >
+                      <Truck size={14} /> Mark shipped
+                    </button>
+                  )}
+                  {(currentStatus === 'pending' || currentStatus === 'processing' || currentStatus === 'shipped') && (
+                    <button
+                      type="button"
+                      className="detail-save"
+                      style={{ minHeight: 34 }}
+                      disabled={updatingId === order.id}
+                      onClick={() => changeStatus(order.id, 'delivered')}
+                    >
+                      <CheckCircle2 size={14} /> Delivered
+                    </button>
+                  )}
+                  {currentStatus === 'pending' && (
+                    <button
+                      type="button"
+                      className="detail-save"
+                      style={{ minHeight: 34 }}
+                      disabled={updatingId === order.id}
+                      onClick={() => changeStatus(order.id, 'cancelled')}
+                      aria-label="Cancel order"
+                    >
+                      <XCircle size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
-              <button aria-label={`Manage ${product.name}`}><ChevronRight size={16} /></button>
-            </div>
-          ))
+            )
+          })
         ) : (
           <div className="dashboard-empty">
             <ShoppingBag size={32} />
-            <h3>No orders yet.</h3>
-            <p>Your incoming orders will appear here.</p>
+            <h3>No orders in this tab.</h3>
+            <p>Incoming customer orders will appear here when buyers check out.</p>
           </div>
         )}
       </div>
@@ -346,7 +817,32 @@ function SellerOrders({ products }) {
   )
 }
 
-function SellerCustomers() {
+function SellerCustomers({ orders, loading, onMessageCustomer }) {
+  const customers = useMemo(() => {
+    const map = new Map()
+    orders.forEach((order) => {
+      const key = order.buyer_id || order.buyerName
+      if (!key) return
+      if (!map.has(key)) {
+        map.set(key, {
+          id: order.buyer_id || key,
+          hasAccountId: Boolean(order.buyer_id),
+          name: order.buyerName || 'Marketplace Buyer',
+          email: order.buyerEmail || 'Verified buyer',
+          location: order.buyerLocation || 'Zambia',
+          ordersCount: 0,
+          totalSpend: 0,
+        })
+      }
+      const entry = map.get(key)
+      entry.ordersCount += 1
+      if (String(order.status).toLowerCase() !== 'cancelled') {
+        entry.totalSpend += parsePrice(order.price)
+      }
+    })
+    return [...map.values()]
+  }, [orders])
+
   return (
     <div className="buyer-content">
       <div className="buyer-section-heading">
@@ -355,250 +851,39 @@ function SellerCustomers() {
           <h2>Customers</h2>
         </div>
       </div>
-      <div className="profile-layout">
+
+      {loading ? (
         <div className="dashboard-empty">
           <UserRound size={32} />
-          <h3>Customer list coming soon.</h3>
-          <p>Track repeat buyers and their order history here.</p>
+          <h3>Loading customer history...</h3>
         </div>
-      </div>
-    </div>
-  )
-}
-
-function SellerMessages({ userId }) {
-  const [threads, setThreads] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [selectedParticipantId, setSelectedParticipantId] = useState(null)
-  const [replyText, setReplyText] = useState('')
-  const [sending, setSending] = useState(false)
-  const [chatOpen, setChatOpen] = useState(true)
-  const [attachment, setAttachment] = useState(null)
-
-  const buildThreads = async (data) => {
-    const participantIds = [...new Set((data || []).flatMap((message) => [message.sender_id, message.receiver_id]).filter((id) => id && id !== userId))]
-    const profilesResult = participantIds.length ? await supabase.from('profiles').select('id, full_name, business_name').in('id', participantIds) : { data: [] }
-    const names = new Map((profilesResult.data || []).map((profile) => [profile.id, profile.business_name || profile.full_name || 'Customer']))
-
-    const grouped = new Map()
-    ;(data || []).forEach((message) => {
-      const otherId = message.sender_id === userId ? message.receiver_id : message.sender_id
-      if (!otherId) return
-      if (!grouped.has(otherId)) {
-        grouped.set(otherId, {
-          participantId: otherId,
-          participantName: names.get(otherId) || 'Customer',
-          messages: [],
-        })
-      }
-      grouped.get(otherId).messages.push({
-        ...message,
-        isMine: message.sender_id === userId,
-      })
-    })
-
-    return [...grouped.values()].map((thread) => ({
-      ...thread,
-      messages: thread.messages.sort((a, b) => new Date(a.created_at) - new Date(b.created_at)),
-      unreadCount: thread.messages.filter((message) => !message.is_read && message.receiver_id === userId).length,
-    })).sort((a, b) => new Date(b.messages.at(-1)?.created_at || 0) - new Date(a.messages.at(-1)?.created_at || 0))
-  }
-
-  const refreshThreads = async () => {
-    if (!supabase || !userId) return
-    const { data, error } = await supabase
-      .from('messages')
-      .select('id, sender_id, receiver_id, product_name, content, image_url, is_read, created_at')
-      .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-      .order('created_at', { ascending: false })
-
-    if (error) return
-    const nextThreads = await buildThreads(data || [])
-    setThreads(nextThreads)
-    if (!selectedParticipantId && nextThreads[0]) setSelectedParticipantId(nextThreads[0].participantId)
-  }
-
-  useEffect(() => {
-    if (!supabase || !userId) return undefined
-    let mounted = true
-
-    const loadMessages = async () => {
-      setLoading(true)
-      const { data, error } = await supabase
-        .from('messages')
-        .select('id, sender_id, receiver_id, product_name, content, image_url, is_read, created_at')
-        .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-        .order('created_at', { ascending: false })
-
-      if (!mounted) return
-      if (error) {
-        setThreads([])
-        setLoading(false)
-        return
-      }
-
-      const nextThreads = await buildThreads(data || [])
-      if (mounted) {
-        setThreads(nextThreads)
-        setSelectedParticipantId((current) => current || nextThreads[0]?.participantId || null)
-        setChatOpen(Boolean(nextThreads[0]))
-      }
-      if (mounted) setLoading(false)
-    }
-
-    loadMessages()
-    return () => { mounted = false }
-  }, [userId])
-
-  useEffect(() => {
-    if (!supabase || !userId) return undefined
-    const channel = supabase.channel(`seller-messages-${userId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, (payload) => {
-        const record = payload.new || payload.old
-        if (!record || (record.sender_id !== userId && record.receiver_id !== userId)) return
-        refreshThreads()
-      })
-      .subscribe()
-    return () => { supabase.removeChannel(channel) }
-  }, [userId])
-
-  const activeThread = threads.find((thread) => thread.participantId === selectedParticipantId) || threads[0]
-
-  useEffect(() => {
-    if (!supabase || !userId || !activeThread) return undefined
-    const markAsRead = async () => {
-      if (!activeThread.messages.some((message) => message.receiver_id === userId && !message.is_read)) return
-      await supabase.from('messages').update({ is_read: true }).eq('receiver_id', userId).eq('sender_id', activeThread.participantId)
-      setThreads((current) => current.map((thread) => thread.participantId === activeThread.participantId ? {
-        ...thread,
-        unreadCount: 0,
-        messages: thread.messages.map((message) => (message.receiver_id === userId ? { ...message, is_read: true } : message)),
-      } : thread))
-    }
-    markAsRead()
-    return undefined
-  }, [activeThread, userId])
-
-  const sendReply = async (event) => {
-    event.preventDefault()
-    if ((!replyText.trim() && !attachment) || !activeThread || !supabase) return
-
-    setSending(true)
-
-    let attachmentUrl = null
-    if (attachment) {
-      const extension = attachment.name.split('.').pop() || 'file'
-      const filePath = `${userId}/${Date.now()}.${extension}`
-      const { error: uploadError } = await supabase.storage.from('chat-images').upload(filePath, attachment, { upsert: true, contentType: attachment.type || 'application/octet-stream' })
-      if (uploadError) {
-        setSending(false)
-        window.alert(`Attachment failed: ${uploadError.message}`)
-        return
-      }
-      attachmentUrl = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/chat-images/${filePath}`
-    }
-
-    const { error } = await supabase.from('messages').insert({
-      sender_id: userId,
-      receiver_id: activeThread.participantId,
-      product_name: activeThread.messages.at(-1)?.product_name || 'Product enquiry',
-      content: replyText.trim() || 'Attachment',
-      image_url: attachmentUrl,
-      is_read: false,
-    })
-
-    setSending(false)
-    setReplyText('')
-    setAttachment(null)
-
-    if (error) {
-      window.alert(error.message)
-      return
-    }
-    await refreshThreads()
-  }
-
-  if (loading) {
-    return <div className="buyer-content"><div className="dashboard-empty"><MessageCircle size={32} /><h3>Loading messages...</h3></div></div>
-  }
-
-  if (!threads.length) {
-    return <div className="buyer-content"><div className="buyer-section-heading"><div><p className="buyer-kicker">Inbox</p><h2>Messages</h2></div></div><div className="profile-layout"><div className="dashboard-empty"><MessageCircle size={32} /><h3>No business messages yet.</h3><p>Customer conversations will appear here.</p></div></div></div>
-  }
-
-  return (
-    <div className="buyer-content">
-      <div className="buyer-section-heading">
-        <div>
-          <p className="buyer-kicker">Inbox</p>
-          <h2>Messages</h2>
-        </div>
-      </div>
-
-      <div className="message-layout seller-message-layout" style={{ display: 'grid', gridTemplateColumns: '280px 1fr', gap: 20 }}>
-        <div className="conversation-list" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {threads.map((thread) => (
-            <button
-              key={thread.participantId}
-              type="button"
-              className={thread.participantId === activeThread?.participantId ? 'conversation active' : 'conversation'}
-              onClick={() => {
-                setSelectedParticipantId(thread.participantId)
-                setChatOpen(true)
-              }}
-              style={{ width: '100%', textAlign: 'left', borderRadius: 12, padding: 12, background: thread.participantId === activeThread?.participantId ? '#dfeafc' : '#fff', border: '1px solid #dfe3ee', display: 'flex', gap: 10, alignItems: 'center', cursor: 'pointer' }}
-            >
-              <span className="conversation-avatar">{initials(thread.participantName)}</span>
-              <span style={{ flex: 1, minWidth: 0 }}><strong style={{ display: 'block' }}>{thread.participantName}</strong><small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.messages.at(-1)?.content || 'New message'}</small></span>
-              {thread.unreadCount > 0 && <b>{thread.unreadCount}</b>}
-            </button>
+      ) : customers.length ? (
+        <div className="order-history" style={{ maxWidth: 780 }}>
+          {customers.map((customer) => (
+            <div key={customer.id} style={{ gridTemplateColumns: '42px 1fr auto auto' }}>
+              <span className="conversation-avatar">{initials(customer.name)}</span>
+              <p>
+                <strong>{customer.name}</strong>
+                <small>{customer.location} · {customer.ordersCount} {customer.ordersCount === 1 ? 'order' : 'orders'}</small>
+              </p>
+              <b>{formatPrice(customer.totalSpend)}</b>
+              {customer.hasAccountId && (
+                <button type="button" className="detail-save" style={{ minHeight: 32 }} onClick={() => onMessageCustomer(customer)}>
+                  <MessageCircle size={14} /> Message
+                </button>
+              )}
+            </div>
           ))}
         </div>
-
-        {chatOpen && activeThread ? (
-          <div className="chat-panel" style={{ background: '#fff', border: '1px solid #dfe3ee', borderRadius: 16, padding: 16 }}>
-            <div className="chat-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <span className="conversation-avatar">{initials(activeThread.participantName)}</span>
-                <div>
-                  <strong>{activeThread.participantName}</strong>
-                  <small>Customer enquiry</small>
-                </div>
-              </div>
-              <button type="button" className="icon-button" onClick={() => setChatOpen(false)} aria-label="Close chat" style={{ width: 34, height: 34, borderRadius: '50%', border: '1px solid #dfe3ee', background: '#fff' }}><X size={16} /></button>
-            </div>
-
-            <div className="chat-body" style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 260, maxHeight: 420, overflowY: 'auto', paddingRight: 6 }}>
-              {activeThread.messages.map((message) => (
-                <div key={message.id} style={{ maxWidth: '75%', alignSelf: message.isMine ? 'flex-end' : 'flex-start' }}>
-                  <div className={message.isMine ? 'chat-bubble sent' : 'chat-bubble received'} style={{ background: message.isMine ? '#1d7a5d' : '#eef2f7', color: message.isMine ? '#fff' : '#1f2a37', padding: '10px 12px', borderRadius: message.isMine ? '16px 16px 4px 16px' : '16px 16px 16px 4px', marginBottom: 6 }}>
-                    {message.image_url && <img src={message.image_url} alt="Shared attachment" style={{ display: 'block', maxWidth: 220, borderRadius: 10, marginBottom: 8 }} />}
-                    {message.content && <div>{message.content}</div>}
-                  </div>
-                  {message.isMine && <div style={{ fontSize: 11, color: '#5f6c7b', textAlign: 'right', marginBottom: 4 }}>{message.is_read ? 'Seen' : 'Delivered'}</div>}
-                  {!message.isMine && <div style={{ fontSize: 11, color: '#5f6c7b', textAlign: 'left', marginBottom: 4 }}>{new Date(message.created_at).toLocaleString()}</div>}
-                </div>
-              ))}
-            </div>
-
-            <form onSubmit={sendReply} style={{ marginTop: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-              <label style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #dfe3ee', borderRadius: 10, padding: '10px 12px', background: '#f7f8fb' }}>
-                <input value={replyText} onChange={(event) => setReplyText(event.target.value)} placeholder="Reply to customer" style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none' }} />
-                <input type="file" onChange={(event) => setAttachment(event.target.files?.[0] || null)} style={{ display: 'none' }} id={`attachment-${activeThread.participantId}`} />
-                <label htmlFor={`attachment-${activeThread.participantId}`} style={{ cursor: 'pointer', color: '#1d7a5d', fontWeight: 700 }}>Attach</label>
-              </label>
-              {attachment && <span style={{ width: '100%', fontSize: 12, color: '#475569' }}>Attachment: {attachment.name}</span>}
-              <button className="buyer-primary compact" type="submit" disabled={sending || (!replyText.trim() && !attachment)}>{sending ? 'Sending...' : 'Send'}</button>
-            </form>
+      ) : (
+        <div className="profile-layout" style={{ gridTemplateColumns: '1fr', maxWidth: 680 }}>
+          <div className="dashboard-empty">
+            <UserRound size={32} />
+            <h3>No repeat buyers yet.</h3>
+            <p>Customers who place orders with your store will appear here automatically.</p>
           </div>
-        ) : (
-          <div className="dashboard-empty" style={{ minHeight: 280 }}>
-            <MessageCircle size={32} />
-            <h3>Select a conversation</h3>
-            <p>Open a message thread to reply to a customer.</p>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -614,17 +899,6 @@ function SellerProfile({ profile, onUpdateProfile }) {
   })
   const [status, setStatus] = useState({ type: '', message: '' })
   const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    setForm({
-      name: profile?.name || '',
-      businessName: profile?.businessName || '',
-      email: profile?.email || '',
-      location: profile?.location || '',
-      phone: profile?.phone || '',
-      description: profile?.description || '',
-    })
-  }, [profile])
 
   const submit = async (event) => {
     event.preventDefault()
@@ -663,24 +937,68 @@ function SellerProfile({ profile, onUpdateProfile }) {
           <span className="profile-avatar">{initials(form.businessName || form.name || 'Business')}</span>
           <h3>{form.businessName || form.name || 'Business account'}</h3>
           <p>{form.email || 'seller@example.com'}</p>
-          <span className="verified-profile"><BadgeCheck size={14} /> Verified business</span>
+          <span className="verified-profile">
+            <BadgeCheck size={14} /> {profile?.verified ? 'Verified business' : 'Pending verification'}
+          </span>
         </div>
 
         <form className="profile-form" onSubmit={submit}>
-          <label><span>Account holder name</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-          <label><span>Business name</span><input value={form.businessName} onChange={(event) => setForm({ ...form, businessName: event.target.value })} /></label>
-          <label><span>Email address</span><input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
-          <label><span>Phone</span><input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
-          <label><span>Location</span><input value={form.location} onChange={(event) => setForm({ ...form, location: event.target.value })} /></label>
-          <label><span>Business description</span><textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-          {status.message && <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>{status.message}</p>}
-          <button className="buyer-primary" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save changes'} <ArrowRight size={16} /></button>
+          <label>
+            <span>Account holder name</span>
+            <div className="profile-input">
+              <UserRound size={16} />
+              <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+            </div>
+          </label>
+          <label>
+            <span>Business name</span>
+            <div className="profile-input">
+              <BriefcaseBusiness size={16} />
+              <input value={form.businessName} onChange={(event) => setForm({ ...form, businessName: event.target.value })} />
+            </div>
+          </label>
+          <label>
+            <span>Email address</span>
+            <div className="profile-input">
+              <Mail size={16} />
+              <input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
+            </div>
+          </label>
+          <label>
+            <span>Phone</span>
+            <div className="profile-input">
+              <Phone size={16} />
+              <input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} />
+            </div>
+          </label>
+          <label>
+            <span>Location</span>
+            <div className="profile-input">
+              <MapPin size={16} />
+              <input value={form.location} onChange={(event) => setForm({ ...form, location: event.target.value })} />
+            </div>
+          </label>
+          <label>
+            <span>Business description</span>
+            <textarea
+              value={form.description}
+              onChange={(event) => setForm({ ...form, description: event.target.value })}
+              style={{ minHeight: 84, border: '1px solid var(--line)', borderRadius: 10, padding: 11, background: 'var(--white)', color: 'var(--ink)', font: 'inherit', fontSize: '.78rem', outline: 0 }}
+            />
+          </label>
+          {status.message && (
+            <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>
+              {status.type === 'error' ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+              <span>{status.message}</span>
+            </p>
+          )}
+          <button className="buyer-primary" type="submit" disabled={saving}>
+            {saving ? 'Saving...' : 'Save changes'} <ArrowRight size={16} />
+          </button>
         </form>
       </div>
     </div>
   )
 }
-
-const initials = (name) => name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
 
 export default SellerDashboard

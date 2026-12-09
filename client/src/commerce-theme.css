@@ -1,10 +1,10 @@
-.announcement { color: #dce5f4; }
-.category-card > span { background: #edf2fb; }
-.business-section { background: #e8edf4; }
-.business-list { background: #c7d2e1; }
-.business-row { background: #e8edf4; }
-.drawer-backdrop { background: rgba(16, 43, 82, .32); }
-.cart-drawer { box-shadow: -12px 0 35px rgba(16, 43, 82, .12); }
+.announcement { color: color-mix(in srgb, var(--paper) 88%, transparent); }
+.category-card > span { background: color-mix(in srgb, var(--brand-indigo) 9%, var(--paper)); }
+.business-section { background: color-mix(in srgb, var(--brand-indigo) 5%, var(--paper)); }
+.business-list { background: transparent; }
+.business-row { background: var(--white); }
+.drawer-backdrop { background: color-mix(in srgb, var(--brand-indigo) 34%, transparent); }
+.cart-drawer { box-shadow: -12px 0 35px color-mix(in srgb, var(--brand-indigo) 12%, transparent); }
 @media (max-width: 720px) {
-  .main-nav { box-shadow: 0 12px 24px rgba(16, 43, 82, .1); }
+  .main-nav { box-shadow: 0 12px 24px color-mix(in srgb, var(--brand-indigo) 10%, transparent); }
 }

@@ -5,7 +5,7 @@ import App from './App.jsx'
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js?v=3', { updateViaCache: 'none' }).then((registration) => {
+    navigator.serviceWorker.register('/sw.js?v=5', { updateViaCache: 'none' }).then((registration) => {
       registration.update().catch(() => {})
     }).catch(() => {})
   })

@@ -104,6 +104,7 @@ alter table public.messages enable row level security;
 
 create policy "Users can view their own messages." on messages for select using (auth.uid() = sender_id or auth.uid() = receiver_id);
 create policy "Users can insert messages." on messages for insert with check (auth.uid() = sender_id);
+create policy "Receivers can update read status." on messages for update using (auth.uid() = receiver_id) with check (auth.uid() = receiver_id);
 create policy "Users can delete their own messages" on messages for delete using (auth.uid() = sender_id);
 create policy "Receivers can delete messages" on messages for delete using (auth.uid() = receiver_id);
 

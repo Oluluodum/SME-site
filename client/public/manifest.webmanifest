@@ -1,12 +1,12 @@
 {
-  "name": "SME Connect",
-  "short_name": "SME Connect",
-  "description": "Discover, support, and grow local businesses across Zambia.",
+  "name": "JAVENZA",
+  "short_name": "JAVENZA",
+  "description": "One Ecosystem. Endless Opportunities. A product of ElinJava.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#211e1b",
+  "background_color": "#F8F5EF",
+  "theme_color": "#25245B",
   "orientation": "portrait",
   "lang": "en",
   "icons": [
