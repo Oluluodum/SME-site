@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -29,12 +29,18 @@ import './auth.css'
 
 function AuthPage({ mode, onNavigate }) {
   const isLogin = mode === 'login'
+  const isReset = mode === 'reset-password'
   const [accountType, setAccountType] = useState('personal')
   const [showPassword, setShowPassword] = useState(false)
+  const [recoveryState, setRecoveryState] = useState(
+    isReset ? (supabase ? 'checking' : 'unavailable') : 'idle',
+  )
+  const [passwordUpdated, setPasswordUpdated] = useState(false)
   const [form, setForm] = useState({
     fullName: '',
     email: '',
     password: '',
+    confirmPassword: '',
     phone: '',
     businessName: '',
     businessType: 'Electronics',
@@ -50,6 +56,42 @@ function AuthPage({ mode, onNavigate }) {
 
   const updateField = (field, value) => setForm((current) => ({ ...current, [field]: value }))
 
+  useEffect(() => {
+    if (!isReset) return undefined
+
+    if (!supabase) return undefined
+
+    let active = true
+    const checkRecoverySession = async () => {
+      try {
+        const { data, error } = await supabase.auth.getSession()
+        if (!active) return
+        if (error) {
+          setRecoveryState('error')
+          setStatus({ type: 'error', message: error.message })
+          return
+        }
+        setRecoveryState(data.session ? 'ready' : 'invalid')
+      } catch (error) {
+        if (!active) return
+        setRecoveryState('error')
+        setStatus({ type: 'error', message: error instanceof Error ? error.message : 'Unable to verify the password reset link.' })
+      }
+    }
+
+    checkRecoverySession()
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return
+      if (session) setRecoveryState('ready')
+      else if (event === 'SIGNED_OUT') setRecoveryState('invalid')
+    })
+
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [isReset])
+
   const handleForgotPassword = async () => {
     if (!supabase) {
       setStatus({ type: 'error', message: 'Account services are not configured yet.' })
@@ -62,13 +104,61 @@ function AuthPage({ mode, onNavigate }) {
     setResetting(true)
     setStatus({ type: '', message: '' })
     const { error } = await supabase.auth.resetPasswordForEmail(form.email.trim(), {
-      redirectTo: `${window.location.origin}/#login`,
+      redirectTo: `${window.location.origin}/reset-password`,
     })
     setResetting(false)
     if (error) {
       setStatus({ type: 'error', message: error.message })
     } else {
       setStatus({ type: 'success', message: `Password reset instructions sent to ${form.email.trim()}.` })
+    }
+  }
+
+  const handlePasswordReset = async (event) => {
+    event.preventDefault()
+    if (!supabase || recoveryState !== 'ready') return
+    if (form.password.length < 6) {
+      setStatus({ type: 'error', message: 'Your new password must be at least 6 characters.' })
+      return
+    }
+    if (form.password !== form.confirmPassword) {
+      setStatus({ type: 'error', message: 'The passwords do not match.' })
+      return
+    }
+
+    setSubmitting(true)
+    setStatus({ type: '', message: '' })
+    try {
+      const { error } = await supabase.auth.updateUser({ password: form.password })
+      if (error) {
+        setStatus({ type: 'error', message: error.message })
+        return
+      }
+      setPasswordUpdated(true)
+      setForm((current) => ({ ...current, password: '', confirmPassword: '' }))
+      setStatus({ type: 'success', message: 'Your password has been updated. Sign in with your new password.' })
+    } catch (error) {
+      setStatus({ type: 'error', message: error instanceof Error ? error.message : 'Unable to update your password.' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleContinueToSignIn = async () => {
+    try {
+      if (supabase) {
+        const { error } = await supabase.auth.signOut()
+        if (error) {
+          setStatus({ type: 'error', message: `Your password was updated, but we could not sign you out: ${error.message}` })
+          return
+        }
+      }
+      onNavigate('login')
+    } catch (error) {
+      setStatus({
+        type: 'error',
+        message: `Your password was updated, but we could not sign you out: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      })
     }
   }
 
@@ -136,6 +226,125 @@ function AuthPage({ mode, onNavigate }) {
       })
     }
     setSubmitting(false)
+  }
+
+  if (isReset) {
+    return (
+      <main className="auth-page">
+        <div className="auth-art">
+          <button className="auth-back" type="button" onClick={() => onNavigate('home')}>
+            <ArrowLeft size={16} /> Back to marketplace
+          </button>
+          <div className="auth-art-copy">
+            <span className="auth-kicker"><Sparkles size={13} /> JAVENZA</span>
+            <h1>Secure your<br /><em>account.</em></h1>
+            <p>Choose a new password to get back into your Javenta Market account.</p>
+          </div>
+          <div className="auth-proof">
+            <BadgeCheck size={18} />
+            <span>Your account security matters.</span>
+          </div>
+        </div>
+
+        <section className="auth-panel">
+          <div className="auth-panel-head">
+            <div className="auth-mobile-brand"><BrandLogo /></div>
+            <p className="eyebrow">Password reset</p>
+            <h2>{passwordUpdated ? 'Password updated' : 'Set a new password'}</h2>
+            <p>
+              {passwordUpdated
+                ? 'Your password has been changed successfully.'
+                : 'Enter a new password for your account.'}
+            </p>
+          </div>
+
+          {recoveryState === 'checking' && <p className="auth-status">Verifying your reset link...</p>}
+          {recoveryState === 'unavailable' && (
+            <p className="auth-status error">Account services are not configured. Please try again later.</p>
+          )}
+          {recoveryState === 'error' && (
+            <p className="auth-status error">{status.message || 'Unable to verify the password reset link.'}</p>
+          )}
+          {recoveryState === 'invalid' && !passwordUpdated && (
+            <div>
+              <p className="auth-status error">This password reset link is invalid or has expired. Request a new one and open the latest email.</p>
+              <p className="auth-switch">
+                <button type="button" onClick={() => onNavigate('login')}>Return to sign in</button>
+              </p>
+            </div>
+          )}
+
+          {recoveryState === 'ready' && !passwordUpdated && (
+            <form className="auth-form" onSubmit={handlePasswordReset}>
+              <label>
+                <span>New password</span>
+                <div className="field-wrap">
+                  <LockKeyhole size={17} />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={form.password}
+                    onChange={(event) => updateField('password', event.target.value)}
+                    placeholder="At least 6 characters"
+                    minLength="6"
+                    autoComplete="new-password"
+                    required
+                  />
+                </div>
+              </label>
+              <label>
+                <span>Confirm new password</span>
+                <div className="field-wrap">
+                  <LockKeyhole size={17} />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={form.confirmPassword || ''}
+                    onChange={(event) => updateField('confirmPassword', event.target.value)}
+                    placeholder="Enter your new password again"
+                    minLength="6"
+                    autoComplete="new-password"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle"
+                    onClick={() => setShowPassword((current) => !current)}
+                    aria-label={showPassword ? 'Hide passwords' : 'Show passwords'}
+                  >
+                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
+                </div>
+              </label>
+
+              {status.message && (
+                <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>
+                  {status.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+                  <span>{status.message}</span>
+                </p>
+              )}
+
+              <button className="auth-submit" disabled={submitting}>
+                {submitting ? 'Updating password...' : 'Update password'}
+                <ArrowRight size={17} />
+              </button>
+            </form>
+          )}
+
+          {passwordUpdated && (
+            <div>
+              {status.message && (
+                <p className={status.type === 'error' ? 'auth-status error' : 'auth-status success'}>
+                  {status.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+                  <span>{status.message}</span>
+                </p>
+              )}
+              <button className="auth-submit" type="button" onClick={handleContinueToSignIn}>
+                Continue to sign in <ArrowRight size={17} />
+              </button>
+            </div>
+          )}
+        </section>
+      </main>
+    )
   }
 
   return (

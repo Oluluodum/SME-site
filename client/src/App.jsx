@@ -42,6 +42,11 @@ import { supabase } from './lib/supabase'
 const configuredApiBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
 const apiBase = import.meta.env.PROD ? '' : configuredApiBase
 
+const getCurrentView = () => {
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/'
+  return pathname === '/reset-password' ? 'reset-password' : window.location.hash.slice(1) || 'home'
+}
+
 function App() {
   const [products, setProducts] = useState([])
   const [query, setQuery] = useState('')
@@ -68,7 +73,7 @@ function App() {
     }
   })
   const [toast, setToast] = useState(null)
-  const [view, setView] = useState(() => window.location.hash.slice(1) || 'home')
+  const [view, setView] = useState(getCurrentView)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const [user, setUser] = useState(null)
   const [profile, setProfile] = useState(null)
@@ -123,7 +128,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    const handleHashChange = () => setView(window.location.hash.slice(1) || 'home')
+    const handleHashChange = () => setView(getCurrentView())
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
   }, [])
@@ -203,6 +208,9 @@ function App() {
   }, [])
 
   const navigate = (nextView) => {
+    if (window.location.pathname.replace(/\/+$/, '') === '/reset-password') {
+      window.history.replaceState(null, '', '/')
+    }
     window.location.hash = nextView === 'home' ? '' : nextView
     setView(nextView)
     setMenuOpen(false)
@@ -504,6 +512,7 @@ function App() {
     return { success: true, message: 'Product published successfully.' }
   }
 
+  if (view === 'reset-password') return <AuthPage key="reset-password" mode="reset-password" onNavigate={navigate} />
   if (view === 'login' || view === 'signup') return <AuthPage mode={view} onNavigate={navigate} />
 
   if (view === 'dashboard') {
