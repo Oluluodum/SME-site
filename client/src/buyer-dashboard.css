@@ -5,6 +5,7 @@
 .buyer-sidebar { position: sticky; top: 0; display: flex; flex: 0 0 255px; flex-direction: column; height: 100vh; padding: 30px 18px 22px; border-right: 1px solid var(--line); background: var(--white); }
 .buyer-brand { display: inline-flex; align-items: center; gap: 9px; margin: 0 12px 36px; color: var(--deep-green); font: 600 1.12rem 'Space Grotesk', sans-serif; }
 .buyer-brand-inner { display: inline-flex; align-items: center; gap: 9px; }
+.buyer-brand-inner .brand-logo-image { width: 154px; }
 .buyer-brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: var(--brand-indigo); color: var(--brand-paper); }
 .buyer-profile-mini { display: grid; grid-template-columns: 36px 1fr 24px; align-items: center; gap: 9px; margin: 0 7px 26px; border-radius: 12px; padding: 12px; background: color-mix(in srgb, var(--blue) 9%, var(--paper)); }
 .avatar { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--coral); color: white; font: 700 .68rem 'Space Grotesk', sans-serif; }
